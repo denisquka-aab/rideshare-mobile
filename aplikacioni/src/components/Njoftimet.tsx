@@ -1,83 +1,119 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
-import type { Njoftim } from "@/lib/njoftimet";
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
 
-export function Njoftimet() {
-  const router = useRouter();
-  const [items, setItems] = useState<Njoftim[]>([]);
-  const [message, setMessage] = useState("");
-  const knownIds = useRef<Set<string> | null>(null);
-  const toastedIds = useRef(new Set<string>());
-  const [toast, setToast] = useState<Njoftim | null>(null);
-  const [opening, setOpening] = useState<string | null>(null);
+export type Njoftim = {
+  id: string;
+  kerkesaId: string;
+  pergjigjja: "pranuar" | "refuzuar";
+  lexuar: boolean;
+  udhetimId: string;
+  nisja: string;
+  destinacioni: string;
+};
 
-  useEffect(() => {
-    let active = true;
-    let reading = false;
-    const read = async () => {
-      if (!active || reading || !navigator.onLine) return;
-      reading = true;
-      try {
-        const response = await fetch("/api/njoftimet", { cache: "no-store" });
-        if (!response.ok) throw new Error("read_failed");
-        const data = await response.json() as { notifications: Njoftim[] };
-        if (!active) return;
-        const next = data.notifications;
-        if (knownIds.current) {
-          const fresh = next.find((item) => !knownIds.current?.has(item.id) && !toastedIds.current.has(item.id));
-          if (fresh) {
-            toastedIds.current.add(fresh.id);
-            setToast(fresh);
-          }
+type Props = { fillimisht: Njoftim[]; aktiv: boolean };
+
+export default function Njoftimet({ fillimisht, aktiv }: Props) {
+  const [njoftimet, caktoNjoftimet] = useState(fillimisht);
+  const [toast, caktoToast] = useState("");
+  const knownIds = useRef(new Set(fillimisht.map((n) => n.id)));
+  const pollAktiv = useRef(false);
+  const fshehToast = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const radhaToast = useRef<string[]>([]);
+  const toastAktiv = useRef(false);
+
+  const rilexo = useCallback(async (njoftimeTeReja: boolean) => {
+    if (pollAktiv.current) return;
+    pollAktiv.current = true;
+    try {
+      const response = await fetch("/api/njoftimet", { cache: "no-store" });
+      if (!response.ok) return;
+      const data = (await response.json()) as { njoftimet?: Njoftim[] };
+      const teGjitha = data.njoftimet ?? [];
+      const teReja = teGjitha.filter((n) => !knownIds.current.has(n.id));
+      teGjitha.forEach((n) => knownIds.current.add(n.id));
+      caktoNjoftimet(teGjitha);
+
+      if (njoftimeTeReja && teReja.length && typeof window !== "undefined") {
+        let idsTeNjoftuara = new Set<string>();
+        try {
+          idsTeNjoftuara = new Set(
+            (window.sessionStorage.getItem("rideshare-toast-ids") ?? "").split(",").filter(Boolean),
+          );
+        } catch { /* This tab still deduplicates with knownIds if storage is unavailable. */ }
+        const perToast = teReja.filter((n) => !idsTeNjoftuara.has(n.id));
+        if (perToast.length) {
+          perToast.forEach((n) => {
+            idsTeNjoftuara.add(n.id);
+            radhaToast.current.push(n.pergjigjja === "pranuar"
+              ? "Shoferi e pranoi kërkesën tënde."
+              : "Shoferi e refuzoi kërkesën tënde.");
+          });
+          try {
+            window.sessionStorage.setItem("rideshare-toast-ids", [...idsTeNjoftuara].join(","));
+          } catch { /* Keep the in-memory deduplication for this open page. */ }
+          const shfaqRadhazi = () => {
+            const mesazhi = radhaToast.current.shift();
+            if (!mesazhi) {
+              toastAktiv.current = false;
+              caktoToast("");
+              return;
+            }
+            toastAktiv.current = true;
+            caktoToast(mesazhi);
+            fshehToast.current = setTimeout(shfaqRadhazi, 5000);
+          };
+          if (!toastAktiv.current) shfaqRadhazi();
         }
-        knownIds.current = new Set(next.map((item) => item.id));
-        setItems(next);
-        setMessage("");
-      } catch {
-        if (active) setMessage("Njoftimet nuk u lexuan. Po provojmë përsëri.");
-      } finally {
-        reading = false;
       }
-    };
-    void read();
-    const timer = window.setInterval(() => void read(), 5000);
-    const online = () => void read();
-    window.addEventListener("online", online);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-      window.removeEventListener("online", online);
-    };
+    } catch {
+      // Lista e fundit mbetet e dukshme kur serveri nuk përgjigjet.
+    } finally {
+      pollAktiv.current = false;
+    }
   }, []);
 
-  async function open(item: Njoftim) {
-    if (opening) return;
-    setOpening(item.id);
-    setMessage("");
-    try {
-      const response = await fetch(`/api/njoftimet/${encodeURIComponent(item.id)}`, { method: "POST", cache: "no-store" });
-      if (!response.ok) throw new Error("mark_read_failed");
-      setItems((current) => current.map((entry) => entry.id === item.id ? { ...entry, read_at: new Date().toISOString() } : entry));
-      router.push(`/udhetimi/${encodeURIComponent(item.ride_id)}/kerkesa?request=${encodeURIComponent(item.request_id)}`);
-    } catch {
-      setMessage("Nuk u konfirmua leximi; njoftimi mbetet i palexuar. Provo sërish.");
-      setOpening(null);
-    }
-  }
+  useEffect(() => {
+    if (!aktiv) return;
+    let mbyllur = false;
+    const poll = () => { if (!mbyllur) void rilexo(true); };
+    // Load notifications after the page has rendered instead of waiting for
+    // the database read during the root layout's server render.
+    void rilexo(false);
+    const timer = window.setInterval(poll, 5000);
+    window.addEventListener("online", poll);
+    return () => {
+      mbyllur = true;
+      window.clearInterval(timer);
+      window.removeEventListener("online", poll);
+      if (fshehToast.current) clearTimeout(fshehToast.current);
+    };
+  }, [aktiv, rilexo]);
 
-  const unread = items.filter((item) => item.read_at === null).length;
-  if (!items.length && !message) return null;
-  return <section aria-label="Njoftimet e mia" className="trip-card">
-    <h2>Njoftimet · {unread} të palexuara</h2>
-    {toast && <p role="status">Njoftim i ri: shoferi e pranoi kërkesën #{toast.request_id}. <button type="button" onClick={() => setToast(null)}>Mbyll</button></p>}
-    {message && <p role="alert">{message}</p>}
-    {items.map((item) => <div key={item.id}>
-      <p><strong>{item.read_at ? "I lexuar" : "I palexuar"}</strong> · Shoferi e pranoi kërkesën #{item.request_id} · udhëtimi {item.ride_id}</p>
-      <button className="action" type="button" disabled={opening !== null} onClick={() => void open(item)}>
-        {opening === item.id ? "Po ruhet leximi..." : "Hap kërkesën"}
-      </button>
-    </div>)}
-  </section>;
+  if (!aktiv) return null;
+  const tePalexuara = njoftimet.filter((n) => !n.lexuar).length;
+  return (
+    <section className="notification-list" id="njoftimet" aria-labelledby="notification-title">
+      <div className="notification-heading">
+        <h2 id="notification-title">Njoftimet</h2>
+        <span className="notification-count" aria-live="polite">{tePalexuara} të palexuara</span>
+      </div>
+      {toast && <p className="notification-toast" role="status" aria-live="polite">{toast}</p>}
+      {njoftimet.length === 0 ? (
+        <p className="notification-empty">Ende pa njoftime.</p>
+      ) : njoftimet.map((n) => (
+        <Link
+          className={`notification-item ${n.lexuar ? "is-read" : "is-unread"}`}
+          key={n.id}
+          href={`/udhetimi/${encodeURIComponent(n.udhetimId)}/kerkesa/${encodeURIComponent(n.kerkesaId)}?njoftimi=${encodeURIComponent(n.id)}`}
+        >
+          <strong>{n.pergjigjja === "pranuar" ? "Shoferi e pranoi kërkesën" : "Shoferi e refuzoi kërkesën"}</strong>
+          <span>Kërkesa #{n.kerkesaId} · {n.nisja} → {n.destinacioni}</span>
+          <span>{n.lexuar ? "E lexuar" : "E re · Hap kërkesën"}</span>
+        </Link>
+      ))}
+    </section>
+  );
 }

@@ -1,11 +1,10 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { gjejUdhetimin } from "@/lib/udhetimet";
-import { MeetingPoint } from "@/components/MeetingPoint";
-import { KerkesaUdhetimi } from "@/components/KerkesaUdhetimi";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
-import { lexogjendjen } from "@/lib/kerkesat";
+import { lexoGjendjenPreferimit } from "@/lib/preferimet";
+import PreferimiUdhetimit from "@/components/PreferimiUdhetimit";
+import ZgjedhVendtakimin from "@/components/ZgjedhVendtakimin";
+import GjendjaUdhetimit from "@/components/GjendjaUdhetimit";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +15,6 @@ export default async function Detajet({
 }) {
   const { id } = await params;
   let udhetim;
-
   try {
     udhetim = await gjejUdhetimin(id);
   } catch {
@@ -33,32 +31,34 @@ export default async function Detajet({
     notFound();
   }
 
-  const session = await getServerSession(authOptions);
-  let gjendja = null;
-  if (session?.user.githubId) {
-    try { gjendja = await lexogjendjen(id, session.user.githubId); } catch { /* detail page remains readable */ }
+  let preferimi = { iKycur: false, iRuajtur: false, numer: 0 };
+  let gabimPreferimi = false;
+  try {
+    preferimi = await lexoGjendjenPreferimit(id);
+  } catch {
+    gabimPreferimi = true;
   }
 
   return (
-    <main>
+    <main className="trip-page">
       <Link href="/">← Kthehu te lista</Link>
-      <h1>
-        {udhetim.nisja} – {udhetim.destinacioni}
-      </h1>
-      <p>Ora: {udhetim.ora}</p>
-      <p>Vendtakimi: {udhetim.vendtakimi}</p>
-      <p>Vende të lira: {udhetim.vende}</p>
-      <MeetingPoint />
-      {gjendja && <KerkesaUdhetimi id={id} initialState={gjendja} />}
-      {udhetim.vende > 0 ? (
-        <Link className="action" href={`/udhetimi/${id}/kerkesa`}>
-          Shiko kërkesën për vend
-        </Link>
+      <GjendjaUdhetimit udhetimId={id} udhetimFillestar={udhetim} />
+      {gabimPreferimi ? (
+        <section className="favorite-panel" aria-labelledby="favorite-title">
+          <h2 id="favorite-title">Të preferuarat</h2>
+          <p role="alert">
+            Preferimet nuk mund të lexohen. Kontrollo dhe apliko migrimin `schema-java09.sql` në Neon.
+          </p>
+        </section>
       ) : (
-        <button className="action" disabled>
-          Nuk ka vende të lira
-        </button>
+        <PreferimiUdhetimit
+          udhetimId={id}
+          iKycur={preferimi.iKycur}
+          fillimishtIRuajtur={preferimi.iRuajtur}
+          fillimishtNumer={preferimi.numer}
+        />
       )}
+      <ZgjedhVendtakimin />
     </main>
   );
 }

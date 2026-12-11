@@ -1,11 +1,11 @@
-"use client";
+import Dil from "@/components/Dil";
 
-import { signIn, signOut } from "next-auth/react";
-
-export function Hyrja({ authenticated }: { authenticated: boolean }) {
-  return authenticated ? (
-    <button className="action" onClick={() => signOut({ callbackUrl: "/panel" })}>Dil</button>
+export default function Hyrja({ brenda }: { brenda: boolean }) {
+  return brenda ? (
+    <Dil />
   ) : (
-    <button className="action" onClick={() => signIn("github", { callbackUrl: "/panel" })}>Hyr me GitHub</button>
+    <a className="action" href="/api/auth/signin/github?callbackUrl=%2Fpanel">
+      Hyr me GitHub
+    </a>
   );
 }
